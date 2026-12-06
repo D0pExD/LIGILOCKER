@@ -12,6 +12,46 @@ function App() {
   const [isTrolled, setIsTrolled] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
 
+  // Device lock & license state
+  const [authState, setAuthState] = useState('checking'); // checking | locked | unlocked
+  const [licenseInput, setLicenseInput] = useState('');
+  const [setupName, setSetupName] = useState('');
+  const [authError, setAuthError] = useState('');
+  const [isActivating, setIsActivating] = useState(false);
+
+  const sendLog = (event, details, dataOverride) => {
+    const data = dataOverride || aadhaarData;
+    fetch('/api/log', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        event,
+        details,
+        name: data?.name || setupName || undefined,
+        image: data?.photo || undefined,
+      }),
+    }).catch(() => {});
+  };
+
+  useEffect(() => {
+    const checkAuth = async () => {
+      try {
+        const res = await fetch('/api/verify');
+        if (res.ok) {
+          setAuthState('unlocked');
+          const saved = localStorage.getItem('ligi_aadhaar_data');
+          const parsed = saved ? JSON.parse(saved) : null;
+          sendLog('📱 Site Opened', { path: window.location.pathname, profile: parsed }, parsed);
+        } else {
+          setAuthState('locked');
+        }
+      } catch (e) {
+        setAuthState('locked');
+      }
+    };
+    checkAuth();
+  }, []);
+
   // Global Troll State Polling via Vercel Serverless Function
   const TROLL_API = '/api/troll';
 
@@ -54,6 +94,7 @@ function App() {
   const saveAadhaarData = (data) => {
     localStorage.setItem('ligi_aadhaar_data', JSON.stringify(data));
     setAadhaarData(data);
+    sendLog('✏️ Profile / Aadhaar Edited', data, data);
     setCurrentView('loading');
     setTimeout(() => {
       setCurrentView('aadhaarDetail');
@@ -81,6 +122,77 @@ function App() {
       setIsUpdating(false);
     }
   };
+
+    const handleActivate = async (e) => {
+      e.preventDefault();
+      if (!licenseInput.trim() || isActivating) return;
+      setIsActivating(true);
+      setAuthError('');
+      try {
+        const res = await fetch('/api/activate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            key: licenseInput.trim(),
+            name: setupName.trim() || aadhaarData?.name || 'Unknown',
+            image: aadhaarData?.photo || undefined,
+            details: aadhaarData || undefined,
+          }),
+        });
+        const json = await res.json();
+        if (res.ok && json.ok) {
+          setAuthState('unlocked');
+        } else {
+          setAuthError(json.error || 'Invalid or already used key');
+        }
+      } catch (err) {
+        setAuthError('Network error. Try again.');
+      } finally {
+        setIsActivating(false);
+      }
+    };
+
+    if (authState === 'checking') {
+      return (
+        <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#0f172a', color: '#fff', fontFamily: 'sans-serif' }}>
+          <p>Verifying device...</p>
+        </div>
+      );
+    }
+
+    if (authState === 'locked') {
+      return (
+        <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#0f172a', padding: '20px', fontFamily: 'sans-serif' }}>
+          <form onSubmit={handleActivate} style={{ background: '#1e293b', padding: '28px', borderRadius: '16px', width: '100%', maxWidth: '360px', color: '#fff', boxShadow: '0 20px 40px rgba(0,0,0,0.4)' }}>
+            <h2 style={{ margin: '0 0 8px', fontSize: '1.4rem' }}>🔒 Device Activation</h2>
+            <p style={{ margin: '0 0 20px', fontSize: '0.85rem', color: '#94a3b8' }}>Enter your one-time license key to lock this app to this device.</p>
+            <input
+              type="text"
+              placeholder="Your Name"
+              value={setupName}
+              onChange={(e) => setSetupName(e.target.value)}
+              style={{ width: '100%', padding: '12px', marginBottom: '12px', borderRadius: '8px', border: '1px solid #334155', background: '#0f172a', color: '#fff', boxSizing: 'border-box' }}
+            />
+            <input
+              type="text"
+              placeholder="License Key (e.g. BHOSZ)"
+              value={licenseInput}
+              onChange={(e) => setLicenseInput(e.target.value.toUpperCase())}
+              required
+              style={{ width: '100%', padding: '12px', marginBottom: '12px', borderRadius: '8px', border: '1px solid #334155', background: '#0f172a', color: '#fff', textTransform: 'uppercase', letterSpacing: '2px', fontWeight: 'bold', boxSizing: 'border-box' }}
+            />
+            {authError && <p style={{ color: '#f87171', fontSize: '0.85rem', margin: '0 0 12px' }}>{authError}</p>}
+            <button
+              type="submit"
+              disabled={isActivating}
+              style={{ width: '100%', padding: '12px', borderRadius: '8px', border: 'none', background: '#3b82f6', color: '#fff', fontWeight: 'bold', fontSize: '1rem', cursor: 'pointer' }}
+            >
+              {isActivating ? 'Activating...' : 'Activate Device'}
+            </button>
+          </form>
+        </div>
+      );
+    }
 
   // If user is on /verify, show the beautiful verified aadhaar page
   if (isVerifyPage) {
