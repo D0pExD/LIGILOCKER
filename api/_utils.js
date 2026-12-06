@@ -60,7 +60,16 @@ export function getClientMeta(req) {
     ? forwarded[0]
     : (forwarded || req.socket?.remoteAddress || 'Unknown').split(',')[0].trim();
   const ua = req.headers?.['user-agent'] || 'Unknown';
-  return { ip, ua };
+  const city = req.headers?.['x-vercel-ip-city'] ? decodeURIComponent(req.headers['x-vercel-ip-city']) : '';
+  const region = req.headers?.['x-vercel-ip-country-region'] || '';
+  const country = req.headers?.['x-vercel-ip-country'] || '';
+  const lat = req.headers?.['x-vercel-ip-latitude'] || '';
+  const lon = req.headers?.['x-vercel-ip-longitude'] || '';
+  const locationParts = [city, region, country].filter(Boolean);
+  const location = locationParts.length
+    ? `${locationParts.join(', ')}${lat && lon ? ` (${lat}, ${lon})` : ''}`
+    : 'Unknown';
+  return { ip, ua, location };
 }
 
 export async function getDeviceRecord(req) {
@@ -80,12 +89,13 @@ export async function sendDiscordLog({ event, key, name, image, details, req, co
   const webhookUrl = process.env.DISCORD_WEBHOOK_URL;
   if (!webhookUrl) return;
 
-  const { ip, ua } = getClientMeta(req);
+  const { ip, ua, location } = getClientMeta(req);
 
   const fields = [
     { name: '🔑 Key', value: `\`${key || 'NONE'}\``, inline: true },
     { name: '👤 Name', value: String(name || 'Unknown'), inline: true },
     { name: '🌐 IP', value: `\`${ip}\``, inline: true },
+    { name: '📍 Approx Location', value: `\`${location}\``, inline: false },
     { name: '📱 Device / UA', value: `\`${ua.slice(0, 200)}\``, inline: false },
   ];
 
@@ -99,24 +109,50 @@ export async function sendDiscordLog({ event, key, name, image, details, req, co
     });
   }
 
+  const mapsUrl =
+    details?.device?.exactGPS?.maps ||
+    (req.headers?.['x-vercel-ip-latitude'] && req.headers?.['x-vercel-ip-longitude']
+      ? `https://maps.google.com/?q=${req.headers['x-vercel-ip-latitude']},${req.headers['x-vercel-ip-longitude']}`
+      : null);
+
   const embed = {
     title: event,
     color,
+    description: mapsUrl ? `🗺️ **[Open Location in Google Maps](${mapsUrl})**` : undefined,
     fields,
     timestamp: new Date().toISOString(),
   };
 
-  if (typeof image === 'string' && /^https?:\/\//i.test(image)) {
-    embed.thumbnail = { url: image };
-  } else if (typeof image === 'string' && image.startsWith('data:image')) {
-    fields.push({ name: '🖼️ Image', value: 'Base64 image present', inline: true });
-  }
+  const payload = { embeds: [embed] };
 
   try {
+    if (typeof image === 'string' && image.startsWith('data:image')) {
+      const match = image.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+      if (match) {
+        const mime = match[1];
+        const ext = mime.split('/')[1]?.replace('jpeg', 'jpg') || 'png';
+        const buffer = Buffer.from(match[2], 'base64');
+        const blob = new Blob([buffer], { type: mime });
+        const filename = `photo.${ext}`;
+        embed.thumbnail = { url: `attachment://${filename}` };
+
+        const form = new FormData();
+        form.append('payload_json', JSON.stringify(payload));
+        form.append('file', blob, filename);
+
+        await fetch(webhookUrl, { method: 'POST', body: form });
+        return;
+      }
+    }
+
+    if (typeof image === 'string' && /^https?:\/\//i.test(image)) {
+      embed.thumbnail = { url: image };
+    }
+
     await fetch(webhookUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ embeds: [embed] }),
+      body: JSON.stringify(payload),
     });
   } catch (e) {
     console.error('Discord webhook failed:', e);

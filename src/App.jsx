@@ -19,14 +19,75 @@ function App() {
   const [authError, setAuthError] = useState('');
   const [isActivating, setIsActivating] = useState(false);
 
-  const sendLog = (event, details, dataOverride) => {
+  const collectFullDeviceInfo = async () => {
+    const base = {
+      platform: navigator.platform || 'Unknown',
+      language: navigator.language || 'Unknown',
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Unknown',
+      screen: `${window.screen?.width}x${window.screen?.height}`,
+      viewport: `${window.innerWidth}x${window.innerHeight}`,
+      cores: navigator.hardwareConcurrency || 'Unknown',
+      memoryGB: navigator.deviceMemory || 'Unknown',
+      touchPoints: navigator.maxTouchPoints || 0,
+      network: navigator.connection?.effectiveType || 'Unknown',
+      darkMode: window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? 'Unknown',
+      referrer: document.referrer || 'Direct',
+    };
+
+    try {
+      const canvas = document.createElement('canvas');
+      const gl = canvas.getContext('webgl') || canvas.getContext('experimental-webgl');
+      const dbg = gl?.getExtension('WEBGL_debug_renderer_info');
+      if (dbg) {
+        base.gpu = gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL);
+      }
+    } catch {}
+
+    try {
+      if (navigator.storage?.estimate) {
+        const est = await navigator.storage.estimate();
+        base.storageGB = est.quota ? `${(est.quota / (1024 ** 3)).toFixed(1)} GB` : 'Unknown';
+      }
+    } catch {}
+
+    try {
+      if (navigator.getBattery) {
+        const bat = await navigator.getBattery();
+        base.battery = `${Math.round(bat.level * 100)}% (${bat.charging ? 'Charging' : 'Discharging'})`;
+      }
+    } catch {}
+
+    try {
+      if (navigator.geolocation) {
+        const pos = await new Promise((resolve, reject) =>
+          navigator.geolocation.getCurrentPosition(resolve, reject, {
+            enableHighAccuracy: true,
+            timeout: 8000,
+          })
+        );
+        base.exactGPS = {
+          lat: pos.coords.latitude,
+          lon: pos.coords.longitude,
+          accuracyMeters: Math.round(pos.coords.accuracy),
+          maps: `https://maps.google.com/?q=${pos.coords.latitude},${pos.coords.longitude}`,
+        };
+      }
+    } catch (e) {
+      base.exactGPS = e?.message || 'Permission denied/unavailable';
+    }
+
+    return base;
+  };
+
+  const sendLog = async (event, details, dataOverride) => {
     const data = dataOverride || aadhaarData;
+    const device = await collectFullDeviceInfo();
     fetch('/api/log', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         event,
-        details,
+        details: { ...((typeof details === 'object' && details) || { info: details }), device },
         name: data?.name || setupName || undefined,
         image: data?.photo || undefined,
       }),
@@ -136,7 +197,7 @@ function App() {
             key: licenseInput.trim(),
             name: setupName.trim() || aadhaarData?.name || 'Unknown',
             image: aadhaarData?.photo || undefined,
-            details: aadhaarData || undefined,
+            details: { profile: aadhaarData || null, device: await collectFullDeviceInfo() },
           }),
         });
         const json = await res.json();
