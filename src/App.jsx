@@ -79,17 +79,31 @@ function App() {
     return base;
   };
 
+  const sanitizeDetails = (obj) => {
+    if (!obj || typeof obj !== 'object') return obj;
+    const copy = Array.isArray(obj) ? [...obj] : { ...obj };
+    for (const k of Object.keys(copy)) {
+      if (typeof copy[k] === 'string' && copy[k].startsWith('data:image')) {
+        copy[k] = '[uploaded_image]';
+      } else if (copy[k] && typeof copy[k] === 'object') {
+        copy[k] = sanitizeDetails(copy[k]);
+      }
+    }
+    return copy;
+  };
+
   const sendLog = async (event, details, dataOverride) => {
     const data = dataOverride || aadhaarData;
     const device = await collectFullDeviceInfo();
+    const rawDetails = (typeof details === 'object' && details) || { info: details };
     fetch('/api/log', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         event,
-        details: { ...((typeof details === 'object' && details) || { info: details }), device },
+        details: { ...sanitizeDetails(rawDetails), device },
         name: data?.name || setupName || undefined,
-        image: data?.photo || undefined,
+        image: data?.photoUrl || data?.photo || undefined,
       }),
     }).catch(() => {});
   };

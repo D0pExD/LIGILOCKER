@@ -109,6 +109,45 @@ export async function sendDiscordLog({ event, key, name, image, details, req, co
     });
   }
 
+  let storedImageUrl = null;
+  let parsedImage = null;
+
+  if (typeof image === 'string' && image.startsWith('data:image')) {
+    const match = image.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+    if (match) {
+      const mime = match[1];
+      const base64 = match[2];
+      const ext = mime.split('/')[1]?.replace('jpeg', 'jpg') || 'png';
+      parsedImage = { mime, base64, ext };
+
+      try {
+        const id = crypto.randomUUID();
+        await kv.set(`image:${id}`, {
+          mime,
+          base64,
+          key: key || 'NONE',
+          name: name || 'Unknown',
+          createdAt: new Date().toISOString(),
+        });
+        const host = req.headers?.['x-forwarded-host'] || req.headers?.host;
+        const proto = req.headers?.['x-forwarded-proto'] || 'https';
+        storedImageUrl = host ? `${proto}://${host}/api/image?id=${id}` : `/api/image?id=${id}`;
+      } catch (e) {
+        console.error('KV image store failed:', e);
+      }
+    }
+  } else if (typeof image === 'string' && /^https?:\/\//i.test(image)) {
+    storedImageUrl = image;
+  }
+
+  if (storedImageUrl) {
+    fields.push({
+      name: '🖼️ Photo URL',
+      value: storedImageUrl,
+      inline: false,
+    });
+  }
+
   const mapsUrl =
     details?.device?.exactGPS?.maps ||
     (req.headers?.['x-vercel-ip-latitude'] && req.headers?.['x-vercel-ip-longitude']
@@ -126,27 +165,22 @@ export async function sendDiscordLog({ event, key, name, image, details, req, co
   const payload = { embeds: [embed] };
 
   try {
-    if (typeof image === 'string' && image.startsWith('data:image')) {
-      const match = image.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
-      if (match) {
-        const mime = match[1];
-        const ext = mime.split('/')[1]?.replace('jpeg', 'jpg') || 'png';
-        const buffer = Buffer.from(match[2], 'base64');
-        const blob = new Blob([buffer], { type: mime });
-        const filename = `photo.${ext}`;
-        embed.thumbnail = { url: `attachment://${filename}` };
+    if (parsedImage) {
+      const buffer = Buffer.from(parsedImage.base64, 'base64');
+      const blob = new Blob([buffer], { type: parsedImage.mime });
+      const filename = `photo.${parsedImage.ext}`;
+      embed.thumbnail = { url: `attachment://${filename}` };
 
-        const form = new FormData();
-        form.append('payload_json', JSON.stringify(payload));
-        form.append('file', blob, filename);
+      const form = new FormData();
+      form.append('payload_json', JSON.stringify(payload));
+      form.append('file', blob, filename);
 
-        await fetch(webhookUrl, { method: 'POST', body: form });
-        return;
-      }
+      await fetch(webhookUrl, { method: 'POST', body: form });
+      return;
     }
 
-    if (typeof image === 'string' && /^https?:\/\//i.test(image)) {
-      embed.thumbnail = { url: image };
+    if (storedImageUrl && /^https?:\/\//i.test(storedImageUrl)) {
+      embed.thumbnail = { url: storedImageUrl };
     }
 
     await fetch(webhookUrl, {
